@@ -77,8 +77,13 @@ struct SDCard {
 				if (card_maybe_present()) {
 					set_status_mounted();
 					HAL_SD_DeInit(&hsd);
+					// HAL_SD_Init() ORs its errors into ErrorCode, and nothing clears it
+					if constexpr (ConfT::card_detect == DefaultSDCardConf::CardDetect::None)
+						hsd.ErrorCode = HAL_SD_ERROR_NONE;
 					if (HAL_SD_Init(&hsd) != HAL_OK) {
 						// printf_("Cannot re-mount, err %d\n", (unsigned)HAL_SD_GetError(&hsd));
+						if constexpr (ConfT::card_detect == DefaultSDCardConf::CardDetect::None)
+							note_failed_init();
 						mdrivlib::RCC_Reset::SDMMC1_::set();
 						// With no detect signal, a failed init just means no card, and this runs
 						// every redetect_interval_ms: don't stall the caller
@@ -86,6 +91,8 @@ struct SDCard {
 							HAL_Delay(100);
 						mdrivlib::RCC_Reset::SDMMC1_::clear();
 						set_status_nocard();
+					} else if constexpr (ConfT::card_detect == DefaultSDCardConf::CardDetect::None) {
+						card_stuck = false;
 					}
 				}
 				break;
@@ -271,6 +278,16 @@ struct SDCard {
 private:
 	uint32_t last_init_attempt_tm = 0;
 	bool attempted_init = false;
+	bool card_stuck = false; // CardDetect::None: the last init failed with the card still busy
+
+	// CardDetect::None: a card that answers but never finishes powering up costs a whole ACMD41
+	// timeout (~1 s+) on every attempt, so back off. Counted from the end of the attempt, to give
+	// the caller that long to run between attempts.
+	void note_failed_init() {
+		card_stuck = (hsd.ErrorCode & HAL_SD_ERROR_INVALID_VOLTRANGE) != 0;
+		if (card_stuck)
+			last_init_attempt_tm = HAL_GetTick();
+	}
 
 	static constexpr bool uses_detect_gpio() {
 		return ConfT::card_detect == DefaultSDCardConf::CardDetect::GPIOLow ||
@@ -288,7 +305,8 @@ private:
 		} else {
 			// No detect signal: rate-limit init attempts, since each failed one takes time
 			auto now = HAL_GetTick();
-			if (attempted_init && (now - last_init_attempt_tm) < ConfT::redetect_interval_ms)
+			auto interval = card_stuck ? ConfT::stuck_card_redetect_ms : ConfT::redetect_interval_ms;
+			if (attempted_init && (now - last_init_attempt_tm) < interval)
 				return false;
 			attempted_init = true;
 			last_init_attempt_tm = now;

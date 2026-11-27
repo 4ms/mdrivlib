@@ -27,6 +27,11 @@ struct DefaultSDCardConf {
 	enum class CardDetect { DAT3, None, GPIOLow, GPIOHigh };
 	static constexpr CardDetect card_detect = CardDetect::DAT3;
 	static constexpr uint32_t redetect_interval_ms = 500;
+	// CardDetect::None: after a card answered but never finished powering up (ACMD41 stayed busy),
+	// wait this long after that attempt before the next one. Each such attempt blocks for the whole
+	// ACMD41 timeout (SDMMC_MAX_VOLT_TRIAL tries), and the card is unlikely to recover without
+	// being re-inserted.
+	static constexpr uint32_t stuck_card_redetect_ms = 5000;
 
 	// For GPIOLow/GPIOHigh card detect
 	static constexpr PinDef CardDetectPin{};
