@@ -1,0 +1,54 @@
+# i.MX8M Nano Cortex-A53 target
+
+Support for the NXP i.MX8M Nano (MIMX8MN6) quad Cortex-A53 cluster. Work in progress (MetaModule Pro
+port exploration).
+
+Build with `-DIMX8MN -DCORE_CA53 -DCPU_MIMX8MN6DVTJZ_ca53`, and put `mdrivlib`,
+`mdrivlib/target/imx8mn_ca53`, the MCUXpresso device headers (`MIMX8MN6_ca53.h`, `fsl_device_registers.h`)
+and the CMSIS AArch64 core headers (`core_ca53.h`, `gic_v3.h`) on the include path.
+Compile with `-mcpu=cortex-a53`. The Cortex-A53 errata 835769 and 843419 need
+`-mfix-cortex-a53-835769` and `-mfix-cortex-a53-843419` (on by default in the Arm GNU aarch64-none-elf
+toolchain; check yours with `gcc -Q --help=target | grep fix-cortex`).
+
+## Execution model
+
+The app runs at **non-secure EL1**, under NXP's TF-A (BL31):
+
+- Boot: ROM -> U-Boot SPL (DDR training) -> BL31 -> the app as BL33, entered at EL2 with the MMU off.
+  `boot/startup_ca53.s` calls `boot/el2.S` to set up EL2 (GICv3 system registers, timer access,
+  VMPIDR, no traps), then erets to EL1.
+- Development: a debugger can halt U-Boot (EL2, MMU and caches on) and load the app. The startup code
+  cleans the caches and turns EL2's MMU off before using memory.
+- Other cores: PSCI `CPU_ON` (`drivers/secondary_core_control.hh`). BL31 enters them at EL2, and
+  `boot/aux_core_startup.s` takes them to EL1 and calls `aux_main(context_id)`. Cores 1-3 each have
+  their own stack (`_cpu1_stack_end`, `_cpu2_stack_end`, `_cpu3_stack_end`).
+
+Unlike `stm32mp2_ca35` (EL3, secure), there is no EL3 path.
+
+## Differences from stm32mp2_ca35
+
+- **GICv3** (GIC-500) instead of GICv2 (GIC-400): CPU interface through system registers
+  (`ICC_IAR1_EL1`/`ICC_EOIR1_EL1` in `boot/vectors.S`), per-core redistributors, SPIs routed by
+  affinity (`IROUTER`), SGIs through `ICC_SGI1R_EL1`. Uses CMSIS `gic_v3.h`. Its SGI/PPI pending and
+  config functions use the distributor even with affinity routing on, so `drivers/interrupt_control.hh`
+  writes those to the redistributor itself.
+- **Priorities**: non-secure software sees 4 priority bits. `set_irq_priority(pri1, pri2)` takes
+  pri1 = 0-7 and pri2 = 0-1.
+- **Core number** is MPIDR.Aff0 (`get_core_id()`); on the MP25 it's Aff3.
+- **IRQ numbers** are GIC INTIDs, as in the NXP header (e.g. `UART2_IRQn` = 59). 160 in total.
+- **Timer**: CNTFRQ is 8 MHz (set by TF-A).
+
+## Files
+
+Copied unchanged from `stm32mp2_ca35` (generic AArch64): `boot/macros_el.S`, `boot/page_table.hh`,
+`boot/esr_decode.cc`, `drivers/cache.hh`, `drivers/smc.hh`, `drivers/cycle_counter.cc`.
+`drivers/system_reg.hh` is a copy except for `get_core_id()`.
+
+`templates/` has an MMU setup and linker script for the 8MNANOLPD4-EVK to copy into a project.
+
+## TODO
+
+- Verify the GIC priority grouping (binary point) on hardware.
+- SMPThread still pairs core 0 with core 1 (`drivers/smp.hh`): extend for 4 cores.
+- Peripheral drivers (UART, I2C, GPIO, SAI+SDMA, uSDHC, FlexSPI, LCDIF+DSI, USB).
+- `target/imx8mn_cm7` for the Cortex-M7.

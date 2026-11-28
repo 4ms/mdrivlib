@@ -24,6 +24,7 @@ public:
 									  : TargetName == Targets::stm32f7		 ? 128
 									  : TargetName == Targets::stm32mp2_ca35 ? 416
 									  : TargetName == Targets::stm32mp2_cm33 ? 416
+									  : TargetName == Targets::imx8mn_ca53	 ? 160
 																			 : 256;
 	using ISRType = Callback;
 	using IRQType = IRQn_Type;

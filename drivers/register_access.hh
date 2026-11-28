@@ -4,8 +4,8 @@
 
 namespace mdrivlib
 {
-#if defined(STM32MP2) && defined(CORE_CA35)
-using regsize_t = uint32_t; //32 bits on Cortex-A35
+#if (defined(STM32MP2) && defined(CORE_CA35)) || (defined(IMX8MN) && defined(CORE_CA53))
+using regsize_t = uint32_t; //32 bits on Cortex-A35/A53
 #else
 using regsize_t = unsigned long; //32bits on Cortex-M, 64-bits on x86_64
 #endif

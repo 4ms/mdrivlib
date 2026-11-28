@@ -8,6 +8,8 @@ enum class Targets {
 	stm32mp13,
 	stm32mp2_ca35,
 	stm32mp2_cm33,
+	imx8mn_ca53,
+	imx8mn_cm7,
 	stm32h7x5,
 	stm32f7,
 	stm32f4,
@@ -39,6 +41,16 @@ constexpr auto TargetName = Targets::stm32mp2_ca35;
 #elif defined(STM32MP2) && defined(CORE_CM33)
 constexpr bool TargetIsFound = true;
 constexpr auto TargetName = Targets::stm32mp2_cm33;
+
+// i.MX8M Nano Cortex-A53
+#elif defined(IMX8MN) && defined(CORE_CA53)
+constexpr bool TargetIsFound = true;
+constexpr auto TargetName = Targets::imx8mn_ca53;
+
+// i.MX8M Nano Cortex-M7
+#elif defined(IMX8MN) && defined(CORE_CM7)
+constexpr bool TargetIsFound = true;
+constexpr auto TargetName = Targets::imx8mn_cm7;
 
 // STM32H745 and STM32H755
 #elif defined(STM32H745xx) || defined(STM32H755xx)

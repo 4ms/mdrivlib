@@ -46,6 +46,11 @@
 #error "STM32MP2 is #defined, but not CORE_CM33 or CORE_CA35 or CORE_CM0"
 #endif
 
+#elif defined(IMX8MN)
+// NXP i.MX8M Nano: the MCUXpresso device header for the core (needs CPU_MIMX8MN6xxxxx_ca53 or
+// CPU_MIMX8MN6xxxxx, see fsl_device_registers.h). The fallbacks below fill in the STM32 names.
+#include "fsl_device_registers.h"
+
 #elif defined(TESTPROJECT)
 #include "stubs/stm32/cmsis_periphs.hh"
 #else
