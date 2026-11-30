@@ -49,6 +49,6 @@ Copied unchanged from `stm32mp2_ca35` (generic AArch64): `boot/macros_el.S`, `bo
 ## TODO
 
 - Verify the GIC priority grouping (binary point) on hardware.
-- SMPThread still pairs core 0 with core 1 (`drivers/smp.hh`): extend for 4 cores.
+- SMPThread (`drivers/smp.hh`) uses `MDRIVLIB_SMP_NUM_CORES` cores (default 2: core 0 and core 1, as on MP1/MP2; up to 4). With `MDRIVLIB_SMP_POLL`, the aux cores poll for commands instead of taking SGIs.
 - Peripheral drivers (UART, I2C, GPIO, SAI+SDMA, uSDHC, FlexSPI, LCDIF+DSI, USB).
 - `target/imx8mn_cm7` for the Cortex-M7.
