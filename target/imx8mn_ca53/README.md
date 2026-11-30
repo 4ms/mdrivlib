@@ -44,7 +44,8 @@ Copied unchanged from `stm32mp2_ca35` (generic AArch64): `boot/macros_el.S`, `bo
 `boot/esr_decode.cc`, `drivers/cache.hh`, `drivers/smc.hh`, `drivers/cycle_counter.cc`.
 `drivers/system_reg.hh` is a copy except for `get_core_id()`.
 
-`templates/` has an MMU setup and linker script for the 8MNANOLPD4-EVK to copy into a project.
+`templates/` has an MMU setup and linker script for the 8MNANOLPD4-EVK to copy into a project. The linker
+script's `.noncachable` section is mapped non-cacheable by the MMU setup, for DMA descriptor tables.
 
 ## TODO
 
