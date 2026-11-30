@@ -61,12 +61,19 @@ path and compile their `.c` files).
   it. Polled; data by ADMA2 straight to/from the caller's buffer if it's cache-line aligned, else through a
   bounce buffer. The ADMA2 table is in `.noncachable`. On the 8MNANOLPD4-EVK (uSDHC2) with a 16GB SDHC
   card: 22.9 MB/s reading and 21.7 MB/s writing in 1MB transfers, 10.8 MB/s reading in 4kB ones.
+- `drivers/sai_tdm.hh`: TDM audio on a SAI (master: MCLK, BCLK and frame sync out; RX synchronous to TX),
+  with an SDMA ring of two blocks each way (sdma, ROM scripts). The callback runs in the SDMA interrupt
+  for each received block, and fills the matching output block. 48 kHz from AUDIO_PLL1 (393.216 MHz).
+  Frame format as MP1's PCM3168. Note: a synchronous receiver ignores TX's BCLK divider bypass (TCR2 BYP)
+  and divides by its own RCR2 DIV, so BCLK must come from the dividers.
 
 ## TODO
 
 - Verify the GIC priority grouping (binary point) on hardware.
 - SMPThread (`drivers/smp.hh`) uses `MDRIVLIB_SMP_NUM_CORES` cores (default 2: core 0 and core 1, as on MP1/MP2; up to 4). With `MDRIVLIB_SMP_POLL`, the aux cores poll for commands instead of taking SGIs.
-- Peripheral drivers (UART, GPIO, SAI+SDMA, FlexSPI, LCDIF+DSI, USB).
+- Peripheral drivers (UART, GPIO, FlexSPI, LCDIF+DSI, USB).
+- SAI: 44.1 kHz rates (AUDIO_PLL2). Test what happens after a callback overruns: the driver restarts a stopped
+  DMA channel, but doesn't check that TX and RX are still on the same block.
 - SD card: UHS-I (SDR50/SDR104: 1.8V signalling via VSELECT, CMD11, tuning) for up to ~90 MB/s; card
   removal while a transfer runs.
 - `target/imx8mn_cm7` for the Cortex-M7.
