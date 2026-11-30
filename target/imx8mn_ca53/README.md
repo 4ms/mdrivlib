@@ -41,15 +41,32 @@ Unlike `stm32mp2_ca35` (EL3, secure), there is no EL3 path.
 ## Files
 
 Copied unchanged from `stm32mp2_ca35` (generic AArch64): `boot/macros_el.S`, `boot/page_table.hh`,
-`boot/esr_decode.cc`, `drivers/cache.hh`, `drivers/smc.hh`, `drivers/cycle_counter.cc`.
-`drivers/system_reg.hh` is a copy except for `get_core_id()`.
+`boot/esr_decode.cc`, `drivers/cache.hh`, `drivers/smc.hh`.
+`drivers/system_reg.hh` is a copy except for `get_core_id()`. `drivers/cycle_counter.cc` uses the PMU cycle
+counter (CPU clock cycles).
 
 `templates/` has an MMU setup and linker script for the 8MNANOLPD4-EVK to copy into a project. The linker
 script's `.noncachable` section is mapped non-cacheable by the MMU setup, for DMA descriptor tables.
+
+## Peripheral drivers
+
+Built on the NXP MCUXpresso drivers in MetaModule's `lib/mcux-drivers` (put the ones used on the include
+path and compile their `.c` files).
+
+- `drivers/pca9450.hh`: PCA9450 PMIC (ii2c).
+- `drivers/arm_pll.hh`: ARM PLL (A53 clock).
+- `drivers/sdcard.hh`: SD card on a uSDHC (usdhc), same interface as `drivers/sdcard.hh` (STM32), so
+  MetaModule's `SDCardOps`/FatFS use it unchanged. Configured with `drivers/sdcard_conf.hh` (instance,
+  card detect and power GPIOs, pin setup). 3.3V signalling, 4-bit, high speed (50 MHz) if the card has
+  it. Polled; data by ADMA2 straight to/from the caller's buffer if it's cache-line aligned, else through a
+  bounce buffer. The ADMA2 table is in `.noncachable`. On the 8MNANOLPD4-EVK (uSDHC2) with a 16GB SDHC
+  card: 22.9 MB/s reading and 21.7 MB/s writing in 1MB transfers, 10.8 MB/s reading in 4kB ones.
 
 ## TODO
 
 - Verify the GIC priority grouping (binary point) on hardware.
 - SMPThread (`drivers/smp.hh`) uses `MDRIVLIB_SMP_NUM_CORES` cores (default 2: core 0 and core 1, as on MP1/MP2; up to 4). With `MDRIVLIB_SMP_POLL`, the aux cores poll for commands instead of taking SGIs.
-- Peripheral drivers (UART, I2C, GPIO, SAI+SDMA, uSDHC, FlexSPI, LCDIF+DSI, USB).
+- Peripheral drivers (UART, GPIO, SAI+SDMA, FlexSPI, LCDIF+DSI, USB).
+- SD card: UHS-I (SDR50/SDR104: 1.8V signalling via VSELECT, CMD11, tuning) for up to ~90 MB/s; card
+  removal while a transfer runs.
 - `target/imx8mn_cm7` for the Cortex-M7.
