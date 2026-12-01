@@ -73,7 +73,6 @@ public:
 	struct Stats {
 		std::atomic<uint32_t> blocks = 0;	 // callbacks
 		std::atomic<uint32_t> late = 0;		 // RX interrupts that found both RX blocks done (a callback was late)
-		std::atomic<uint32_t> restarts = 0;	 // DMA channels that had stopped (BD not re-armed in time)
 		std::atomic<uint32_t> sai_errors = 0; // TX underruns / RX overruns seen by the SAI
 	};
 	Stats stats;
@@ -314,7 +313,7 @@ private:
 	void start_dma_channel(sdma_handle_t &h, sdma_transfer_config_t &cfg, sdma_buffer_descriptor_t *, uint32_t ch) {
 		SDMA_SubmitTransfer(&h, &cfg); // event mapping, ownership, loads the channel context
 		SDMA_StartTransfer(&h);
-		SDMA_StartChannelSoftware(sdma(), ch); // HSTART, as Linux does for cyclic transfers
+		SDMA_StartChannelSoftware(sdma(), ch); // HSTART, as Linux does
 	}
 
 	static constexpr uint8_t BDDone = kSDMA_BDStatusDone;
@@ -324,14 +323,6 @@ private:
 		bd.status = bd.status | BDDone;
 	}
 
-	void restart_if_stopped(uint32_t ch) {
-		// STOP_STAT reads as the channels' enable bits (HE). SDMA stops a channel when a request comes and its next
-		// BD isn't SDMA's.
-		if (!(sdma()->STOP_STAT & (1u << ch))) {
-			SDMA_StartChannelSoftware(sdma(), ch);
-			stats.restarts++;
-		}
-	}
 
 	void isr() {
 		auto dma = sdma();
@@ -375,8 +366,12 @@ private:
 		if (processed > 1)
 			stats.late++;
 
-		restart_if_stopped(Conf.tx_dma_channel);
-		restart_if_stopped(Conf.rx_dma_channel);
+		// A channel that found its next BD not re-armed (the callback overran) carries on by itself once the BD is
+		// re-armed: the channels are host-override (HOSTOVR), so the next SAI DMA request runs the script again.
+		// Tested with callbacks overrunning once by 3 blocks, and every block for a second: the stream
+		// recovers right after. (Linux's sdma driver restarts a cyclic channel with HSTART if its STOP_STAT bit is
+		// clear. Here the TX channel's bit reads clear around BD boundaries while it's running normally, so it
+		// can't tell a stopped channel, and HSTARTs based on it aren't needed.)
 	}
 };
 

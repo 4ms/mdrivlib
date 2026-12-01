@@ -72,8 +72,9 @@ path and compile their `.c` files).
 - Verify the GIC priority grouping (binary point) on hardware.
 - SMPThread (`drivers/smp.hh`) uses `MDRIVLIB_SMP_NUM_CORES` cores (default 2: core 0 and core 1, as on MP1/MP2; up to 4). With `MDRIVLIB_SMP_POLL`, the aux cores poll for commands instead of taking SGIs.
 - Peripheral drivers (UART, GPIO, FlexSPI, LCDIF+DSI, USB).
-- SAI: 44.1 kHz rates (AUDIO_PLL2). Test what happens after a callback overruns: the driver restarts a stopped
-  DMA channel, but doesn't check that TX and RX are still on the same block.
+- SAI: 44.1 kHz rates (AUDIO_PLL2). After an overrun the stream recovers (tested), but whether each input
+  slot still lands on its own channel afterwards isn't checked yet (audiotest's loopback mode can, with the
+  jumper).
 - SD card: UHS-I (SDR50/SDR104: 1.8V signalling via VSELECT, CMD11, tuning) for up to ~90 MB/s; card
   removal while a transfer runs.
 - `target/imx8mn_cm7` for the Cortex-M7.
