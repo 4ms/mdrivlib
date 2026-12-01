@@ -1,7 +1,10 @@
 #pragma once
+#include "drivers/cache.hh"
+#include "drivers/copro_breadcrumbs.hh"
 #include "drivers/smc.hh"
 #include "drivers/system_reg.hh"
 #include <cstdint>
+#include <cstring>
 #include <span>
 
 // Load and start the Cortex-M7 coprocessor from the A53s. Same interface as stm32mp2_ca35's (the M33).
@@ -16,6 +19,11 @@
 //
 // The A53s map the TCMs as Device memory (no caching), so loading the image needs no cache maintenance, but
 // it's written a 32-bit word at a time (Device memory doesn't allow unaligned accesses).
+//
+// An image can also run from DDR (load_and_start_ddr()): the A53s copy it to where it's linked (the M7 sees DDR
+// at the same addresses), clean it from their caches, and write its initial stack pointer and reset vector (its
+// vector table's first two words) into the ITCM, where the M7 boots from. Its startup then moves VTOR to its own
+// vector table (target/imx8mn_cm7/boot/startup_cm7.cc).
 
 namespace mdrivlib
 {
@@ -70,6 +78,30 @@ struct CoproController {
 		sip(Start);
 	}
 
+	// Copies an image linked to run from DDR to its address (the same for the A53s and the M7), and points the
+	// M7's boot vectors (ITCM words 0 and 1) at its vector table's. Call with the M7 in reset.
+	static void load_firmware_ddr(std::span<const uint8_t> image, uintptr_t addr) {
+		std::memcpy(reinterpret_cast<void *>(addr), image.data(), image.size());
+		SystemCache::clean_dcache_by_range(reinterpret_cast<void *>(addr), image.size());
+
+		uint32_t sp, pc;
+		std::memcpy(&sp, image.data(), 4);
+		std::memcpy(&pc, image.data() + 4, 4);
+		auto *itcm = reinterpret_cast<volatile uint32_t *>(ITCM_A53);
+		itcm[0] = sp;
+		itcm[1] = pc;
+		dsb_sy();
+	}
+
+	// reset(), load_firmware_ddr(), start(). Returns false if it couldn't hold the M7 in reset first.
+	static bool load_and_start_ddr(std::span<const uint8_t> image, uintptr_t addr) {
+		if (!reset())
+			return false;
+		load_firmware_ddr(image, addr);
+		start();
+		return true;
+	}
+
 	// reset(), load_firmware(), start(). Returns false if it couldn't hold the M7 in reset first.
 	static bool load_and_start(std::span<const uint8_t> image, uintptr_t load_addr = ITCM_A53) {
 		if (!reset())
@@ -83,8 +115,8 @@ struct CoproController {
 	// main(). Unlike stm32mp2's, they're not in the vector table: the A53s can't read the TCMs while the M7 runs
 	// (every read returns the same stale word). So the M7's firmware writes them in memory both can read:
 	// breadcrumbs_addr is where (non-cacheable for the A53s).
-	static constexpr uint32_t BreadcrumbResetRan = 0xB007C0DE;
-	static constexpr uint32_t BreadcrumbReachedMain = 0xB007C0DF;
+	static constexpr uint32_t BreadcrumbResetRan = CoproBreadcrumbs::ResetRan;
+	static constexpr uint32_t BreadcrumbReachedMain = CoproBreadcrumbs::ReachedMain;
 	static uint32_t read_breadcrumb(uintptr_t breadcrumbs_addr, unsigned num) {
 		return *reinterpret_cast<volatile uint32_t *>(breadcrumbs_addr + num * 4);
 	}

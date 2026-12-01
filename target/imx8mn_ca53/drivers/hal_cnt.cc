@@ -43,3 +43,7 @@ extern "C" void mdelay(unsigned int ms) {
 extern "C" uint32_t HAL_GetTick(void) {
 	return read_cntpct() / ticks_per_ms();
 }
+
+extern "C" void HAL_Delay(uint32_t ms) {
+	mdelay(ms);
+}

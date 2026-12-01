@@ -50,6 +50,16 @@
 // NXP i.MX8M Nano: the MCUXpresso device header for the core (needs CPU_MIMX8MN6xxxxx_ca53 or
 // CPU_MIMX8MN6xxxxx, see fsl_device_registers.h). The fallbacks below fill in the STM32 names.
 #include "fsl_device_registers.h"
+#include <stdint.h>
+// The HAL's timebase, which the targets provide (target/imx8mn_ca53/drivers/hal_cnt.cc, imx8mn_cm7/drivers/hal_tick.cc)
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t HAL_GetTick(void);
+void HAL_Delay(uint32_t ms);
+#ifdef __cplusplus
+}
+#endif
 
 #elif defined(TESTPROJECT)
 #include "stubs/stm32/cmsis_periphs.hh"
@@ -131,7 +141,7 @@ enum { ADC_DATAALIGN_LEFT, ADC_DATAALIGN_RIGHT };
 #define I2C6_ER_IRQn (IRQn_Type)0
 #endif
 
-#if !defined(SAI) && !defined(SAI1)
+#if !defined(SAI) && !defined(SAI1) && defined(__cplusplus)
 using SAI_TypeDef = void;
 #endif
 

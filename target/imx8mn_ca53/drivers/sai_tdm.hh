@@ -376,3 +376,6 @@ private:
 };
 
 } // namespace mdrivlib
+
+// The STM32-style SAI peripheral for the codec drivers (drivers/codec.hh)
+#include "drivers/sai_tdm_periph.hh"

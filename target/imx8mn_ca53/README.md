@@ -55,12 +55,29 @@ path and compile their `.c` files).
 
 - `drivers/pca9450.hh`: PCA9450 PMIC (ii2c).
 - `drivers/arm_pll.hh`: ARM PLL (A53 clock).
-- `drivers/sdcard.hh`: SD card on a uSDHC (usdhc), same interface as `drivers/sdcard.hh` (STM32), so
+Shared with the Cortex-M7 (`target/imx8mn_cm7`), in `target/imx8mn` (put it on the include path after this
+target): `drivers/sdcard.hh`, `drivers/pin.hh`, `drivers/i2c.hh`, and the inter-core drivers (below).
+
+- `drivers/sdcard.hh` (`target/imx8mn`): SD card on a uSDHC (usdhc), same interface as `drivers/sdcard.hh` (STM32), so
   MetaModule's `SDCardOps`/FatFS use it unchanged. Configured with `drivers/sdcard_conf.hh` (instance,
   card detect and power GPIOs, pin setup). 3.3V signalling, 4-bit, high speed (50 MHz) if the card has
   it. Polled; data by ADMA2 straight to/from the caller's buffer if it's cache-line aligned, else through a
   bounce buffer. The ADMA2 table is in `.noncachable`. On the 8MNANOLPD4-EVK (uSDHC2) with a 16GB SDHC
-  card: 22.9 MB/s reading and 21.7 MB/s writing in 1MB transfers, 10.8 MB/s reading in 4kB ones.
+  card: 22.9 MB/s reading and 21.7 MB/s writing in 1MB transfers, 10.8 MB/s reading in 4kB ones. On the M7,
+  buffers in its TCMs always go through the bounce buffer (other masters can't reach the TCMs while it runs).
+- `drivers/sai_tdm_periph.hh`: `SaiTdmPeriph`, the STM32 SAI driver's API (two-block DMA buffers given by the app,
+  "complete" and "half complete" callbacks, 24-bit samples right-justified) on the same SAI and SDMA setup as
+  `sai_tdm.hh`, for `drivers/codec.hh`'s `CodecBase`. 24, 32, 48 and 96 kHz. `drivers/sai_config_struct.hh` is its
+  `SaiConfig`.
+- `drivers/codec_PCM3168.hh`: the PCM3168, with `drivers/codec_PCM3168.hh`'s (STM32) API. `init()` starts MCLK
+  and releases the codec's reset, and looks for it at all four addresses; the first `start()` writes its registers
+  once the SAI's clocks run.
+- `drivers/pin.hh` (`target/imx8mn`): GPIO pins, given by GPIO bank/bit and NXP's `fsl_iomuxc.h` pad macro.
+- `drivers/i2c.hh` (`target/imx8mn`): `I2CPeriph` on fsl_i2c (polled), with the STM32 API (8-bit addresses).
+- `drivers/hsem.hh`, `drivers/ipcc.hh`, `drivers/mu.hh`, `drivers/intercore_hw.hh` (`target/imx8mn`): the
+  STM32MP's HSEM (`HWSemaphore`, on the SEMA4) and IPCC half-duplex channels between the A53s and the M7, with the
+  STM32 API, plus the Messaging Unit. They share a block of uncached memory at the linker symbol `_INTERCORE_HW`.
+- `drivers/copro_control.hh`: also loads an M7 image that runs from DDR (`load_and_start_ddr()`).
 - `drivers/sai_tdm.hh`: TDM audio on a SAI (master: MCLK, BCLK and frame sync out; RX synchronous to TX),
   with an SDMA ring of two blocks each way (sdma, ROM scripts). The callback runs in the SDMA interrupt
   for each received block, and fills the matching output block. 48 kHz from AUDIO_PLL1 (393.216 MHz).
@@ -77,4 +94,17 @@ path and compile their `.c` files).
   jumper).
 - SD card: UHS-I (SDR50/SDR104: 1.8V signalling via VSELECT, CMD11, tuning) for up to ~90 MB/s; card
   removal while a transfer runs.
-- `target/imx8mn_cm7` for the Cortex-M7.
+
+## Cortex-M7 (`target/imx8mn_cm7`)
+
+Build with `-DIMX8MN -DCORE_CM7 -DCPU_MIMX8MN6DVTJZ_cm7 -DCPU_MIMX8MN6DVTJZ`, with `target/imx8mn_cm7`,
+`target/imx8mn` and `mdrivlib` on the include path, in that order.
+
+- `boot/startup_cm7.cc`: vector table (every IRQ to `IRQ_Dispatch`, so `InterruptManager`'s handlers), and
+  `Reset_Handler` for an image that runs in place (from DDR): VTOR, FPU, breadcrumbs in `IntercoreHW`, the app's
+  `system_init()`, `.bss`, static constructors, `main()`.
+- `drivers/hal_tick.cc`: `HAL_GetTick()`, `HAL_Delay()`, `udelay()`, `mdelay()` from the system counter (the
+  A53s' generic timer, 8 MHz).
+- `drivers/cache.hh`, `drivers/interrupt_control.hh`, `drivers/interrupt_handler.cc`, `drivers/cycle_counter.cc`
+  (DWT).
+

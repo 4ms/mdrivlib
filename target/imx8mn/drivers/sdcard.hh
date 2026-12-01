@@ -139,7 +139,7 @@ struct SDCard {
 				block_num += n;
 			} else {
 				// Through the bounce buffer
-				auto n = std::clamp(whole_blocks, 1u, SDCardDetail::BounceBlocks);
+				auto n = std::clamp<uint32_t>(whole_blocks, 1u, SDCardDetail::BounceBlocks);
 				auto bounce = bounce_buf();
 				if (!transfer_blocks(false, bounce, block_num, n))
 					return false;
@@ -173,7 +173,7 @@ struct SDCard {
 				bytes -= n * BlockSize;
 				block_num += n;
 			} else {
-				auto n = std::clamp(whole_blocks, 1u, SDCardDetail::BounceBlocks);
+				auto n = std::clamp<uint32_t>(whole_blocks, 1u, SDCardDetail::BounceBlocks);
 				auto bounce = bounce_buf();
 				auto len = std::min(bytes, n * BlockSize);
 				std::memcpy(bounce, src, len);
@@ -231,9 +231,15 @@ private:
 	}
 
 	// DMA needs 4-byte alignment. Whole cache lines, so that cache maintenance on the buffer doesn't
-	// touch anything else.
+	// touch anything else. On the M7, not its TCMs: other bus masters can't reach them while it runs (DMA writes
+	// to the DTCM, e.g. a buffer on the stack, are lost).
 	static bool is_dma_safe(const void *p) {
-		return (reinterpret_cast<uintptr_t>(p) & (SystemCache::CacheLineBytes - 1)) == 0;
+		auto a = reinterpret_cast<uintptr_t>(p);
+#if defined(CORE_CM7)
+		if (a < 0x00020000 || (a >= 0x20000000 && a < 0x20020000))
+			return false;
+#endif
+		return (a & (SystemCache::CacheLineBytes - 1)) == 0;
 	}
 
 	///////////// Pins and clock
