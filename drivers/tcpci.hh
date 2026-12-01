@@ -6,6 +6,11 @@
 namespace mdrivlib
 {
 
+// #define TCPCI_PRINTF printf
+#if !defined(TCPCI_PRINTF)
+#define TCPCI_PRINTF(...)
+#endif
+
 // A USB Type-C Port Controller with the standard register interface (USB Type-C Port Controller Interface
 // Specification, "TCPCI"), such as NXP's PTN5110: it detects what's attached to the CC pins and switches VBUS (its
 // EN_SRC/EN_SNK outputs drive the power switches). Polled over I2C. No USB Power Delivery.
@@ -18,9 +23,18 @@ public:
 	enum class ConnectedState { None, AsHost, AsDevice };
 	enum class Policy { DualRole, SourceOnly, SinkOnly };
 
-	TypeCPortController(I2CPeriph &i2c, uint8_t dev_addr)
+	// extra_vbus_sense: another way to see VBUS (e.g. the USB PHY's), which counts too
+	using VbusSense = bool (*)();
+
+	TypeCPortController(I2CPeriph &i2c, uint8_t dev_addr, VbusSense extra_vbus_sense = nullptr)
 		: i2c{i2c}
-		, addr{dev_addr} {
+		, addr{dev_addr}
+		, extra_vbus_sense{extra_vbus_sense} {
+	}
+
+	// Print the CC and power status when they change
+	void set_debug(bool on) {
+		debug = on;
 	}
 
 	// Checks it's there, and waits for it to finish its own initialization
@@ -76,6 +90,9 @@ public:
 				write8(Reg::RoleControl, RoleControl::rp_default() | RoleControl::cc(CC::Rd));
 				break;
 		}
+
+		// (Again: the PTN5110 can ignore it at power-on, while it's in its dead battery mode)
+		write8(Reg::Command, Command::EnableVbusDetect);
 	}
 
 	// Call every few ms
@@ -83,6 +100,9 @@ public:
 		uint8_t cc_status = 0;
 		if (!read8(Reg::CCStatus, cc_status))
 			return;
+
+		if (debug)
+			print_changes(cc_status);
 
 		auto now = HAL_GetTick();
 		bool presenting_rd = cc_status & CCStatus::ConnectResult; // only valid when not toggling
@@ -158,7 +178,9 @@ public:
 
 	bool vbus_present() {
 		uint8_t power_status = 0;
-		return read8(Reg::PowerStatus, power_status) && (power_status & PowerStatus::VbusPresent);
+		if (read8(Reg::PowerStatus, power_status) && (power_status & PowerStatus::VbusPresent))
+			return true;
+		return extra_vbus_sense && extra_vbus_sense();
 	}
 
 	bool is_sourcing_vbus() {
@@ -173,6 +195,25 @@ public:
 	}
 
 private:
+	void print_changes(uint8_t cc_status) {
+		uint8_t power_status = 0;
+		read8(Reg::PowerStatus, power_status);
+		if (cc_status == printed_cc_status && power_status == printed_power_status)
+			return;
+		printed_cc_status = cc_status;
+		printed_power_status = power_status;
+		TCPCI_PRINTF("TCPC: CC_STATUS %02x (%s%s, CC1 %u, CC2 %u), POWER_STATUS %02x (VBUS %s%s)%s\n",
+					 cc_status,
+					 (cc_status & CCStatus::Looking4Connection) ? "toggling, " : "",
+					 (cc_status & CCStatus::ConnectResult) ? "Rd" : "Rp",
+					 cc_status & 0b11,
+					 (cc_status >> 2) & 0b11,
+					 power_status,
+					 (power_status & PowerStatus::VbusPresent) ? "present" : "absent",
+					 (power_status & PowerStatus::SourcingVbus) ? ", sourcing" : "",
+					 (extra_vbus_sense && extra_vbus_sense()) ? " (PHY: VBUS valid)" : "");
+	}
+
 	void restart() {
 		start(policy);
 	}
@@ -258,6 +299,10 @@ private:
 	Attach attach = Attach::Looking;
 	ConnectedState state = ConnectedState::None;
 	uint32_t candidate_tm = 0;
+	VbusSense extra_vbus_sense = nullptr;
+	bool debug = false;
+	uint8_t printed_cc_status = 0xFF;
+	uint8_t printed_power_status = 0xFF;
 };
 
 } // namespace mdrivlib
