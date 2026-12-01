@@ -87,7 +87,7 @@ target): `drivers/sdcard.hh`, `drivers/pin.hh`, `drivers/i2c.hh`, and the inter-
 ## TODO
 
 - Verify the GIC priority grouping (binary point) on hardware.
-- SMPThread (`drivers/smp.hh`) uses `MDRIVLIB_SMP_NUM_CORES` cores (default 2: core 0 and core 1, as on MP1/MP2; up to 4). With `MDRIVLIB_SMP_POLL`, the aux cores poll for commands instead of taking SGIs.
+- SMPThread (`drivers/smp.hh`) uses `MDRIVLIB_SMP_NUM_CORES` cores (default 2: core 0 and core 1, as on MP1/MP2; up to 4). `MDRIVLIB_SMP_AUX_CORES` picks which physical cores are the aux cores (a mask; default cores 1..N-1). With `MDRIVLIB_SMP_POLL`, the aux cores poll for commands instead of taking SGIs; commands to other cores (`split_with_command(targets)`) still go by SGI.
 - Peripheral drivers (UART, GPIO, FlexSPI, LCDIF+DSI, USB).
 - SAI: 44.1 kHz rates (AUDIO_PLL2). After an overrun the stream recovers (tested), but whether each input
   slot still lands on its own channel afterwards isn't checked yet (audiotest's loopback mode can, with the
