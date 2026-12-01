@@ -26,7 +26,8 @@ extern "C" {
 #define UNUSED(X) (void)X // (ST's HAL has it, and ST's USB library uses it)
 #endif
 
-#ifndef HAL_OK
+#ifndef MDRIVLIB_HAL_STATUS_DEFINED
+#define MDRIVLIB_HAL_STATUS_DEFINED // (usb_pcd.h and usb_hcd.h both have it)
 typedef enum { HAL_OK = 0, HAL_ERROR = 1, HAL_BUSY = 2, HAL_TIMEOUT = 3 } HAL_StatusTypeDef;
 #endif
 
@@ -36,10 +37,12 @@ typedef enum { HAL_OK = 0, HAL_ERROR = 1, HAL_BUSY = 2, HAL_TIMEOUT = 3 } HAL_St
 
 #define PCD_NUM_EP 8U // the controller's (DCCPARAMS.DEN)
 
+#ifndef EP_TYPE_CTRL
 #define EP_TYPE_CTRL 0U
 #define EP_TYPE_ISOC 1U
 #define EP_TYPE_BULK 2U
 #define EP_TYPE_INTR 3U
+#endif
 
 typedef struct {
 	uint32_t speed;	  // PCD_SPEED_HIGH: allow high speed. After a bus reset: the speed the host chose.
