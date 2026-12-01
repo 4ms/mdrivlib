@@ -95,6 +95,12 @@ void start_transfer(PCD_HandleTypeDef *hpcd, PCD_EPTypeDef &ep, uint8_t *buf, ui
 	usb->ENDPTPRIME = ep_bit(ep.num, ep.is_in);
 }
 
+// Drop an endpoint's queued transfer, so another can replace it
+void replace_queued(PCD_HandleTypeDef *hpcd, PCD_EPTypeDef &ep) {
+	flush(hpcd->Instance, ep_bit(ep.num, ep.is_in));
+	ep.busy = 0;
+}
+
 // A transfer is done (or was cut short by a short packet): how much it moved
 void finish_transfer(PCD_HandleTypeDef *hpcd, PCD_EPTypeDef &ep) {
 	auto &td = hpcd->dtd[qh_index(ep.num, ep.is_in)];
@@ -366,8 +372,8 @@ HAL_StatusTypeDef HAL_PCD_EP_Receive(PCD_HandleTypeDef *hpcd, uint8_t ep_addr, u
 		// (in case the host ends the data stage early): it's still armed from the last one.
 		if (ep.num == 0 && len == 0 && ep.xfer_len == 0)
 			return HAL_OK;
-		printf("USB: EP%u OUT is busy\n", ep.num);
-		return HAL_BUSY;
+		// Otherwise, as ST's HAL does (it reprograms the endpoint): the new transfer replaces the queued one
+		replace_queued(hpcd, ep);
 	}
 
 	start_transfer(hpcd, ep, pBuf, len);
@@ -378,10 +384,10 @@ HAL_StatusTypeDef HAL_PCD_EP_Receive(PCD_HandleTypeDef *hpcd, uint8_t ep_addr, u
 HAL_StatusTypeDef HAL_PCD_EP_Transmit(PCD_HandleTypeDef *hpcd, uint8_t ep_addr, uint8_t *pBuf, uint32_t len) {
 	auto &ep = hpcd->IN_ep[ep_addr & 0x7F];
 
-	if (ep.busy) {
-		printf("USB: EP%u IN is busy\n", ep.num);
-		return HAL_BUSY;
-	}
+	// As ST's HAL does (it reprograms the endpoint): a new transfer replaces a queued one. E.g. the MSC class sends a
+	// status (CSW) when the host clears the IN endpoint's halt, which the host may never read.
+	if (ep.busy)
+		replace_queued(hpcd, ep);
 
 	start_transfer(hpcd, ep, pBuf, len);
 	return HAL_OK;
@@ -394,6 +400,10 @@ uint32_t HAL_PCD_EP_GetRxCount(PCD_HandleTypeDef const *hpcd, uint8_t ep_addr) {
 HAL_StatusTypeDef HAL_PCD_EP_SetStall(PCD_HandleTypeDef *hpcd, uint8_t ep_addr) {
 	auto *usb = hpcd->Instance;
 	auto &ep = ep_of(hpcd, ep_addr);
+
+	// A stalled endpoint's queued transfer is abandoned (the host clears the halt, and the class queues a new one)
+	if (ep.num != 0 && ep.busy)
+		replace_queued(hpcd, ep);
 
 	// (Endpoint 0's stall clears itself when the next setup packet arrives)
 	if (ep.is_in)
