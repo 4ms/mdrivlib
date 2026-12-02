@@ -1,4 +1,5 @@
 #pragma once
+#include "drivers/gpc.hh"
 #include "drivers/stm32xx.h"
 #include "fsl_clock.h"
 #include <cstdint>
@@ -43,7 +44,7 @@ struct DisplayMix {
 		CCM->CCGR[SimDisplayCcgr].CCGR_SET = 0x3333;
 		__DSB();
 
-		if (!power_up_domain(GpcDispmixPupReq, PgcDispmix, GpcDispmixHskReq, GpcDispmixHskAck)) {
+		if (!Gpc::power_up(Gpc::DispMix)) {
 			printf("DisplayMix: DISPMIX power domain didn't power up\n");
 			return false;
 		}
@@ -58,7 +59,7 @@ struct DisplayMix {
 		blk(BlkMipiResetDiv) &= ~BlkMipiDsiPhyReset;
 		blk(BlkClkEn) |= BlkLcdif | BlkDsi;
 
-		if (!power_up_domain(GpcMipiPupReq, PgcMipi, 0, 0)) {
+		if (!Gpc::power_up(Gpc::Mipi)) {
 			printf("DisplayMix: MIPI power domain didn't power up\n");
 			return false;
 		}
@@ -82,21 +83,6 @@ private:
 	static constexpr unsigned DispCcgr = 93;		 // 0x45d0: DISP_AXI, DISP_APB, DISP_PIXEL roots
 	static constexpr unsigned SimDisplayCcgr = 63;
 
-	// GPC
-	static constexpr uintptr_t GpcBase = 0x303A0000;
-	static constexpr uint32_t GpcPupReq = 0x0F8;
-	static constexpr uint32_t GpcPwrHsk = 0x1FC;
-	static constexpr uint32_t pgc_ctrl(unsigned n) {
-		return 0x800 + n * 0x40;
-	}
-	static constexpr uint32_t PgcCtrlPcr = 1u << 0;
-	static constexpr uint32_t GpcDispmixPupReq = 1u << 10;
-	static constexpr uint32_t GpcMipiPupReq = 1u << 0;
-	static constexpr unsigned PgcDispmix = 26;
-	static constexpr unsigned PgcMipi = 16;
-	static constexpr uint32_t GpcDispmixHskReq = 1u << 7;
-	static constexpr uint32_t GpcDispmixHskAck = 1u << 25;
-
 	// DISPLAY_BLK_CTRL
 	static constexpr uintptr_t BlkBase = 0x32E28000;
 	static constexpr uint32_t BlkSftRstn = 0x00;
@@ -106,10 +92,6 @@ private:
 	static constexpr uint32_t BlkLcdif = (1u << 4) | (1u << 5);
 	static constexpr uint32_t BlkBus = 1u << 8;
 	static constexpr uint32_t BlkMipiDsiPhyReset = 1u << 17;
-
-	static volatile uint32_t &gpc(uint32_t offset) {
-		return *reinterpret_cast<volatile uint32_t *>(GpcBase + offset);
-	}
 
 	static volatile uint32_t &blk(uint32_t offset) {
 		return *reinterpret_cast<volatile uint32_t *>(BlkBase + offset);
@@ -143,26 +125,6 @@ private:
 				break;
 			}
 		}
-	}
-
-	// As Linux's imx_pgc_power_up(): request it, wait for the request to be taken, keep the PGC from powering it
-	// down, then (if it has one) open its bus handshake
-	static bool power_up_domain(uint32_t pup_req, unsigned pgc, uint32_t hsk_req, uint32_t hsk_ack) {
-		gpc(GpcPupReq) = gpc(GpcPupReq) | pup_req;
-		for (auto start = HAL_GetTick(); gpc(GpcPupReq) & pup_req;) {
-			if (HAL_GetTick() - start > 10)
-				return false;
-		}
-		gpc(pgc_ctrl(pgc)) = gpc(pgc_ctrl(pgc)) & ~PgcCtrlPcr;
-
-		if (hsk_req) {
-			gpc(GpcPwrHsk) = gpc(GpcPwrHsk) | hsk_req;
-			for (auto start = HAL_GetTick(); !(gpc(GpcPwrHsk) & hsk_ack);) {
-				if (HAL_GetTick() - start > 10)
-					return false;
-			}
-		}
-		return true;
 	}
 };
 
