@@ -95,10 +95,10 @@ struct UsbOtg1 {
 	}
 
 private:
-	// CCM clock roots (i.MX8MN RM: CCM_TARGET_ROOTn) and gate
-	static constexpr unsigned UsbBusRoot = 22;
-	static constexpr unsigned UsbCoreRefRoot = 115;
-	static constexpr unsigned UsbPhyRefRoot = 116;
+	// CCM clock roots (CCM_TARGET_ROOTn: offset 0x8000 + n * 0x80) and gate
+	static constexpr unsigned UsbBusRoot = 23;		// 0x8b80
+	static constexpr unsigned UsbCoreRefRoot = 98;	// 0xb100
+	static constexpr unsigned UsbPhyRefRoot = 99;	// 0xb180
 	static constexpr unsigned UsbCcgr = 77;
 
 	// Not in the device header (Linux: MX6_BM_NON_BURST_SETTING, MX7D_USB_OTG_PHY_CFG1's tuning fields)
