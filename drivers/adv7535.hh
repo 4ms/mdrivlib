@@ -110,6 +110,12 @@ public:
 		return ok;
 	}
 
+	// Restart the timing generator: its line timing starts over from the DSI stream. (Linux's bridge enable programs
+	// it once the DSI host is running.)
+	bool restart_timing_generator() {
+		return write(cec, 0x27, 0xCB) && write(cec, 0x27, 0x8B) && write(cec, 0x27, 0xCB);
+	}
+
 	uint16_t get_chip_id() const {
 		return chip_id; // 0x7533
 	}
