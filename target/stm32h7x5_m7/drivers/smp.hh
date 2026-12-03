@@ -23,6 +23,10 @@ struct SMPControl {
 	static uint32_t read() {
 		return 0;
 	}
+
+	static uint32_t read(uint32_t) {
+		return 0;
+	}
 };
 
 struct SMPThread {
