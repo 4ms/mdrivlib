@@ -64,6 +64,7 @@ constexpr uint32_t QH_EP_Shift = 8;
 // QH endpoint capabilities
 constexpr uint32_t QH_Mult_Shift = 30;
 constexpr uint32_t QH_Port_Shift = 23;
+constexpr uint32_t QH_HubAddr_Shift = 16;
 constexpr uint32_t QH_CMask_Shift = 8;
 
 // qTD token
@@ -345,6 +346,13 @@ HAL_StatusTypeDef HAL_HCD_Stop(HCD_HandleTypeDef *hhcd) {
 		hc.is_open = 0;
 		hc.busy = 0;
 	}
+
+	// The channels are closed without unlinking their QHs: empty the schedules (the controller has stopped using
+	// them), or opening a channel again (after HAL_HCD_Start) would link its QH a second time, into a loop
+	for (auto &entry : pool.framelist)
+		entry = T;
+	pool.async_head.horiz_link = qh_link(pool.async_head);
+	__DSB();
 	return HAL_OK;
 }
 
@@ -414,6 +422,19 @@ HAL_StatusTypeDef HAL_HCD_HC_Init(HCD_HandleTypeDef *hhcd,
 								  uint8_t speed,
 								  uint8_t ep_type,
 								  uint16_t mps) {
+	// The root port's transaction translator: hub address 0, port 1
+	return HAL_HCD_HC_InitTT(hhcd, ch_num, epnum, dev_address, speed, ep_type, mps, 0, 1);
+}
+
+HAL_StatusTypeDef HAL_HCD_HC_InitTT(HCD_HandleTypeDef *hhcd,
+									uint8_t ch_num,
+									uint8_t epnum,
+									uint8_t dev_address,
+									uint8_t speed,
+									uint8_t ep_type,
+									uint16_t mps,
+									uint8_t tt_hub_addr,
+									uint8_t tt_port) {
 	if (ch_num >= HCD_NUM_CHANNELS)
 		return HAL_ERROR;
 	if (ep_type == EP_TYPE_ISOC) {
@@ -448,7 +469,7 @@ HAL_StatusTypeDef HAL_HCD_HC_Init(HCD_HandleTypeDef *hhcd,
 
 	uint32_t caps = 1u << QH_Mult_Shift;
 	if (!high_speed)
-		caps |= 1u << QH_Port_Shift; // the root port's transaction translator (hub address 0)
+		caps |= (uint32_t(tt_port) << QH_Port_Shift) | (uint32_t(tt_hub_addr) << QH_HubAddr_Shift);
 	if (periodic) {
 		caps |= 0x01; // S-mask: start in microframe 0 of every frame
 		if (!high_speed)

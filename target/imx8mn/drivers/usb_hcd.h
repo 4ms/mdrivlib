@@ -138,6 +138,17 @@ HAL_StatusTypeDef HAL_HCD_HC_Init(HCD_HandleTypeDef *hhcd,
 								  uint8_t speed,
 								  uint8_t ep_type,
 								  uint16_t mps);
+// HAL_HCD_HC_Init() for a full or low speed device behind a high speed hub: its split transactions go through the
+// hub's transaction translator (its address, and the port the device is on), not the root port's
+HAL_StatusTypeDef HAL_HCD_HC_InitTT(HCD_HandleTypeDef *hhcd,
+									uint8_t ch_num,
+									uint8_t epnum,
+									uint8_t dev_address,
+									uint8_t speed,
+									uint8_t ep_type,
+									uint16_t mps,
+									uint8_t tt_hub_addr,
+									uint8_t tt_port);
 HAL_StatusTypeDef HAL_HCD_HC_Halt(HCD_HandleTypeDef *hhcd, uint8_t ch_num);
 HAL_StatusTypeDef HAL_HCD_HC_SubmitRequest(HCD_HandleTypeDef *hhcd,
 										   uint8_t ch_num,
