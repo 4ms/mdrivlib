@@ -45,7 +45,9 @@ typedef enum { HAL_OK = 0, HAL_ERROR = 1, HAL_BUSY = 2, HAL_TIMEOUT = 3 } HAL_St
 #define HCD_DEVICE_SPEED_FULL 1U
 #define HCD_DEVICE_SPEED_LOW 2U
 
-#define HCD_NUM_CHANNELS 16U
+// The pipes of all the devices at once (a hub, and the devices behind it, have a share each): 4KB each (the bounce
+// buffers)
+#define HCD_NUM_CHANNELS 24U
 
 #ifndef EP_TYPE_CTRL
 #define EP_TYPE_CTRL 0U
