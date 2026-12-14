@@ -83,6 +83,12 @@ struct SDCard {
 				break;
 
 			case Status::Mounted: {
+				// No status check while an async write is in progress
+				if (async_state != AsyncState::Idle) {
+					poll();
+					if (async_state != AsyncState::Idle || status != Status::Mounted)
+						break;
+				}
 				hsd.ErrorCode = HAL_SD_ERROR_NONE;
 				auto cardstate = HAL_SD_GetCardState(&hsd);
 				if (HAL_SD_GetError(&hsd) != HAL_SD_ERROR_NONE || cardstate == HAL_SD_CARD_DISCONNECTED ||
@@ -110,7 +116,7 @@ struct SDCard {
 	}
 
 	void check_status() {
-		if (status != Status::Mounted)
+		if (status != Status::Mounted || async_state != AsyncState::Idle)
 			return;
 
 		hsd.ErrorCode = HAL_SD_ERROR_NONE;
@@ -121,6 +127,10 @@ struct SDCard {
 	}
 
 	bool wait_until_ready() {
+		if (status != Status::Mounted)
+			return false;
+
+		wait_idle();
 		if (status != Status::Mounted)
 			return false;
 
@@ -237,6 +247,62 @@ struct SDCard {
 		return true;
 	}
 
+	// Async write: start_write_dma() returns once the transfer has started, then call poll()
+	// until it returns Idle. The buffer must not change while buffer_in_use().
+	enum class AsyncState { Idle, Transfer, Programming };
+
+	static constexpr bool HasAsyncWrite = requires(SD_HandleTypeDef *h) { Target::poll_dma(h); };
+
+	bool start_write_dma(std::span<const uint8_t> buf, uint32_t block_num) {
+		const uint32_t numblocks = buf.size_bytes() / BlockSize;
+		if (numblocks == 0 || buf.size_bytes() % BlockSize || ((uint32_t)buf.data() & 0b11))
+			return false;
+
+		if (!wait_until_ready())
+			return false;
+
+		hsd.ErrorCode = HAL_SD_ERROR_NONE;
+		if (!Target::write_dma(&hsd, const_cast<uint8_t *>(buf.data()), block_num, numblocks)) {
+			// HAL may have already enabled the IDMA
+			async_abort();
+			return false;
+		}
+
+		async_state = AsyncState::Transfer;
+		async_start_tm = HAL_GetTick();
+		return true;
+	}
+
+	AsyncState poll() {
+		if constexpr (HasAsyncWrite)
+			return poll_transfer();
+		else
+			return AsyncState::Idle;
+	}
+
+	bool buffer_in_use() const {
+		return async_state == AsyncState::Transfer;
+	}
+
+	void wait_idle() {
+		while (poll() != AsyncState::Idle)
+			;
+	}
+
+	// The data of the last async write did not reach the card
+	bool take_transfer_error() {
+		bool err = transfer_error;
+		transfer_error = false;
+		return err;
+	}
+
+	// The card failed to program the data of an async write
+	bool take_async_error() {
+		bool err = async_error;
+		async_error = false;
+		return err;
+	}
+
 	uint32_t test_rx_speed(uint32_t block_num = 0, uint32_t end_block = 10 * 2048) {
 		alignas(4) uint8_t _data[512];
 
@@ -250,8 +316,74 @@ struct SDCard {
 	}
 
 private:
+	AsyncState poll_transfer() {
+		if (async_state == AsyncState::Transfer) {
+			auto res = Target::poll_dma(&hsd);
+
+			if (res == Target::DmaPoll::Busy) {
+				// Card detect (D3) is a data line now, so a removed card ends up here
+				if ((HAL_GetTick() - async_start_tm) > AsyncTimeout) {
+					async_abort();
+					async_transfer_failed();
+				}
+				return async_state;
+			}
+
+			if (res == Target::DmaPoll::Error) {
+				async_abort();
+				async_transfer_failed();
+				return async_state;
+			}
+
+			async_state = AsyncState::Programming;
+			async_start_tm = HAL_GetTick();
+		}
+
+		if (async_state == AsyncState::Programming) {
+			// Retry a lost CMD13 response, but not an error in the card status (reading clears it)
+			constexpr uint32_t retry_errors = HAL_SD_ERROR_CMD_RSP_TIMEOUT | HAL_SD_ERROR_CMD_CRC_FAIL;
+			hsd.ErrorCode = HAL_SD_ERROR_NONE;
+			auto cardstate = HAL_SD_GetCardState(&hsd);
+			auto error = hsd.ErrorCode;
+
+			if (error == HAL_SD_ERROR_NONE && (cardstate == HAL_SD_CARD_TRANSFER || cardstate == HAL_SD_CARD_READY))
+				async_finish(true);
+			else if ((error & ~retry_errors) || (HAL_GetTick() - async_start_tm) > AsyncTimeout)
+				async_finish(false);
+		}
+
+		return async_state;
+	}
+
+	static constexpr uint32_t AsyncTimeout = 1000;
+
+	AsyncState async_state = AsyncState::Idle;
+	uint32_t async_start_tm = 0;
+	bool async_error = false;
+	bool transfer_error = false;
+
+	void async_abort() {
+		if (!Target::abort_dma(&hsd)) {
+			Target::reset_peripheral();
+			set_status_nocard();
+		}
+	}
+
+	void async_transfer_failed() {
+		transfer_error = true;
+		async_state = AsyncState::Idle;
+	}
+
+	void async_finish(bool ok) {
+		if (!ok)
+			async_error = true;
+		async_state = AsyncState::Idle;
+	}
+
 	void set_status_mounted() {
 		status = Status::Mounted;
+		// A programming error from before re-mounting must not fail the next write
+		async_error = false;
 		card_det_pin.init(ConfT::D3, PinMode::Alt, PinPull::None, PinPolarity::Normal, PinSpeed::VeryHigh);
 	}
 
