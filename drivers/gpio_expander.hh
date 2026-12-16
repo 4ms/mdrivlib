@@ -1,7 +1,7 @@
 #pragma once
-#include "i2c.hh"
-#include "interrupt.hh"
-#include "pin.hh"
+#include "drivers/i2c.hh"
+#include "drivers/interrupt.hh"
+#include "drivers/pin.hh"
 #include <cstdint>
 #include <span>
 
