@@ -3,6 +3,7 @@
 #include "drivers/stm32xx.h"
 #include <cstdint>
 #include <cstdio>
+#include <span>
 
 namespace mdrivlib
 {
@@ -13,6 +14,10 @@ namespace mdrivlib
 //
 // 24 bits per pixel, non-burst video mode with sync pulses, no EoT packets: what the ADV7535 bridge takes (U-Boot's
 // adv7535.c mode flags). Needs DisplayMix::init() first.
+//
+// For a panel that needs commands first (e.g. the ILI9881C: drivers/panel_ili9881c_init.hh): init() with
+// start_video false, send its init sequence (send_init_seq(), or dcs_write()), then start_video(). The commands go out
+// in LP (escape mode), as Linux's samsung-dsim.c sends them with MIPI_DSI_MSG_USE_LPM.
 struct MipiDsim {
 	struct Status {
 		bool pll_stable;
@@ -21,7 +26,7 @@ struct MipiDsim {
 		uint32_t raw;
 	};
 
-	static bool init(const DisplayTiming &t, unsigned lanes) {
+	static bool init(const DisplayTiming &t, unsigned lanes, bool start_video_now = true) {
 		bit_clk_khz = uint32_t((uint64_t(t.pixel_clock_hz) * BitsPerPixel / lanes + 999) / 1000);
 
 		if (!calc_pms(bit_clk_khz)) {
@@ -37,9 +42,84 @@ struct MipiDsim {
 		init_fifo_pointers();
 		config_clkctrl(lanes);
 
-		// "Standby" off: the main display's data goes out
-		MIPI_DSI->DSI_MDRESOL = MIPI_DSI->DSI_MDRESOL | MDRESOL_MainStandby;
+		if (start_video_now)
+			start_video();
 		return true;
+	}
+
+	// "Standby" off: the main display's data (the LCDIF's) goes out
+	static void start_video() {
+		MIPI_DSI->DSI_MDRESOL = MIPI_DSI->DSI_MDRESOL | MDRESOL_MainStandby;
+	}
+
+	// One DCS write, in LP: 1 byte is a short write with no parameter, 2 bytes a short write with one parameter,
+	// more a long write. Waits until it's sent (or 20ms).
+	static bool dcs_write(std::span<const uint8_t> data) {
+		if (data.empty() || data.size() > 0xFFFF)
+			return false;
+
+		MIPI_DSI->DSI_ESCMODE = MIPI_DSI->DSI_ESCMODE | ESCMODE_CmdLpdt;
+		if (!wait_until([] { return !(MIPI_DSI->DSI_FIFOCTRL & FIFOCTRL_FullHSfr); })) {
+			printf("MipiDsim: command header FIFO full (FIFOCTRL %08x)\n", unsigned(MIPI_DSI->DSI_FIFOCTRL));
+			return false;
+		}
+
+		uint32_t header;
+		if (data.size() <= 2) {
+			uint32_t type = data.size() == 1 ? DcsShortWrite : DcsShortWriteParam;
+			uint32_t param = data.size() == 2 ? data[1] : 0;
+			header = type | (data[0] << 8) | (param << 16);
+		} else {
+			// The payload first, in 32-bit words (little-endian), then the header sends the packet
+			for (size_t i = 0; i < data.size(); i += 4) {
+				uint32_t word = 0;
+				for (size_t j = 0; j < 4 && i + j < data.size(); j++)
+					word |= uint32_t(data[i + j]) << (8 * j);
+				MIPI_DSI->DSI_PAYLOAD = word;
+			}
+			header = DcsLongWrite | (uint32_t(data.size()) << 8);
+		}
+		MIPI_DSI->DSI_PKTHDR = header;
+
+		if (!wait_until([] {
+				return (MIPI_DSI->DSI_FIFOCTRL & (FIFOCTRL_EmptyHSfr | FIFOCTRL_EmptyLSfr)) ==
+					   (FIFOCTRL_EmptyHSfr | FIFOCTRL_EmptyLSfr);
+			}))
+		{
+			printf("MipiDsim: command %02x not sent (FIFOCTRL %08x, INTSRC %08x)\n",
+				   unsigned(data[0]),
+				   unsigned(MIPI_DSI->DSI_FIFOCTRL),
+				   unsigned(MIPI_DSI->DSI_INTSRC));
+			return false;
+		}
+		return true;
+	}
+
+	// A panel's init sequence: records of [len][len bytes...] (each one dcs_write()), or [delay_marker][ms].
+	// Returns the number of writes that failed.
+	static unsigned send_init_seq(std::span<const uint8_t> seq, uint8_t delay_marker = 0xFF) {
+		unsigned failed = 0;
+		for (size_t i = 0; i + 1 < seq.size();) {
+			uint8_t len = seq[i];
+			if (len == delay_marker) {
+				HAL_Delay(seq[i + 1]);
+				i += 2;
+				continue;
+			}
+			if (len == 0 || i + 1 + len > seq.size())
+				return failed + 1;
+			if (!dcs_write(seq.subspan(i + 1, len)))
+				failed++;
+			i += 1 + len;
+		}
+		return failed;
+	}
+
+	// The DSI host's error flags (INTSRC bits 0-15, 20, 21): cleared when read
+	static uint32_t read_and_clear_errors() {
+		auto e = MIPI_DSI->DSI_INTSRC & ErrorFlags;
+		MIPI_DSI->DSI_INTSRC = e;
+		return e;
 	}
 
 	static Status status() {
@@ -89,6 +169,25 @@ private:
 	}
 
 	static constexpr uint32_t MDRESOL_MainStandby = 1u << 31;
+
+	static constexpr uint32_t ESCMODE_CmdLpdt = 1u << 7; // commands in LP
+	static constexpr uint32_t FIFOCTRL_EmptyLSfr = 1u << 20; // the command payload FIFO
+	static constexpr uint32_t FIFOCTRL_EmptyHSfr = 1u << 22; // the command header FIFO
+	static constexpr uint32_t FIFOCTRL_FullHSfr = 1u << 23;
+	static constexpr uint32_t ErrorFlags = 0xFFFF | (1u << 20) | (1u << 21); // (and the BTA and LP RX timeouts)
+
+	// MIPI DSI data types
+	static constexpr uint32_t DcsShortWrite = 0x05;
+	static constexpr uint32_t DcsShortWriteParam = 0x15;
+	static constexpr uint32_t DcsLongWrite = 0x39;
+
+	static bool wait_until(auto done, uint32_t timeout_ms = 20) {
+		for (auto start = HAL_GetTick(); !done();) {
+			if (HAL_GetTick() - start > timeout_ms)
+				return done();
+		}
+		return true;
+	}
 	static constexpr uint32_t PLLCTRL_PllEn = 1u << 23;
 
 	static constexpr uint32_t FIFOCTRL_NInitAll = 0x1F; // RX, SFR, I80, SUB, MAIN
