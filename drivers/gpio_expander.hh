@@ -1,7 +1,8 @@
 #pragma once
-#include "i2c.hh"
-#include "interrupt.hh"
-#include "pin.hh"
+// (By the include path, so a target's own drivers are used, as the i.MX8MN's i2c.hh and pin.hh)
+#include "drivers/i2c.hh"
+#include "drivers/interrupt.hh"
+#include "drivers/pin.hh"
 #include <cstdint>
 #include <span>
 

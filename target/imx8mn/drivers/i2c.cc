@@ -65,6 +65,17 @@ I2CPeriph::Error I2CPeriph::transfer(
 	return I2C_NO_ERR;
 }
 
+bool I2CPeriph::clear_stuck_busy() {
+	if (!initialized)
+		return false;
+	auto i2c = base(instance);
+	if (!(i2c->I2SR & I2C_I2SR_IBB_MASK))
+		return false;
+	i2c->I2CR &= ~I2C_I2CR_IEN_MASK;
+	i2c->I2CR |= I2C_I2CR_IEN_MASK;
+	return true;
+}
+
 bool I2CPeriph::probe(uint16_t dev_address) {
 	uint8_t dummy;
 	return transfer(true, dev_address, 0, 0, &dummy, 1) == I2C_NO_ERR;

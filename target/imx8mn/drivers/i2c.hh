@@ -41,6 +41,10 @@ public:
 	}
 	bool probe(uint16_t dev_address);
 
+	// If the bus is stuck busy (no transfer of ours is in flight: they're blocking), resets the controller, which
+	// releases it. Returns whether it did. (As the STM32 driver's)
+	bool clear_stuck_busy();
+
 	uint32_t get_error() const {
 		return last_error;
 	}
