@@ -205,6 +205,10 @@ struct FPin {
 	FPin() {
 		init();
 	}
+	// As the STM32 FPin's: the pull, speed and output type given at construction
+	FPin(PinPull pull, PinSpeed speed = PinSpeed::High, PinOType otype = PinOType::PushPull) {
+		Pin{Def, Mode, pull, Polarity, speed, otype};
+	}
 	static void init() {
 		Pin{Def, Mode, Pull, Polarity};
 	}
@@ -223,8 +227,9 @@ struct FPin {
 	static bool read_raw() {
 		return GPIORegs::regs(Def).PSR & Def.bit();
 	}
+	// As the STM32 FPin's: with the polarity (Inverted: true when low)
 	static bool read() {
-		return read_raw();
+		return is_on();
 	}
 	static bool is_on() {
 		return read_raw() != (Polarity == PinPolarity::Inverted);
