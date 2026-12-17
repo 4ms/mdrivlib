@@ -8,16 +8,19 @@
 // device side is drivers/usb_pcd.h.)
 //
 // Each of the library's pipes ("host channels") is an EHCI queue head: control and bulk ones in the asynchronous
-// schedule, interrupt ones in the periodic schedule (polled every frame). A pipe has one transfer (qTD) at a time.
-// The controller retries NAKs itself, so a transfer stays "idle" (URB_IDLE) until it's done: the library never sees
-// URB_NOTREADY. Data toggles are tracked here (hc[].toggle_in/out), as the library expects.
+// schedule, interrupt ones in the periodic schedule (polled every frame). A pipe has one transfer at a time, of up to
+// 64KB: a chain of up to HCD_MAX_QTDS transfer descriptors (qTDs) of HCD_QTD_MAX_BYTES each. The controller retries
+// NAKs itself, so a transfer stays "idle" (URB_IDLE) until it's done: the library never sees URB_NOTREADY. Data
+// toggles are tracked here (hc[].toggle_in/out), as the library expects.
 //
 // The queue heads, transfer descriptors, and a bounce buffer per pipe are in this driver's own non-cacheable memory
-// (section .noncachable), so the handle can be anywhere, and so can the library's buffers (even where the
-// controller can't reach, such as the M7's TCMs): IN data is copied out of the bounce buffer when it arrives.
+// (section .noncachable), so the handle can be anywhere. A bulk transfer of at least HCD_DIRECT_MIN_BYTES moves
+// straight to or from the library's buffer (keeping the caches coherent with it), if the controller can reach it.
+// Other transfers go through the pipe's bounce buffer, so their buffers can be anywhere (even where the controller
+// can't reach, such as the M7's TCMs): IN data is copied out of the bounce buffer when it arrives.
 //
 // Clocks, PHY and controller reset: HAL_HCD_MspInit(), which calls mdrivlib::UsbOtg1::init(Role::Host)
-// (drivers/usb_otg.hh). VBUS is the caller's (on the EVK, the USB-C controller sources it).
+// (drivers/usb_otg.hh). VBUS is the caller's.
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,9 +62,18 @@ typedef enum { HAL_OK = 0, HAL_ERROR = 1, HAL_BUSY = 2, HAL_TIMEOUT = 3 } HAL_St
 #define EP_TYPE_MSK 3U // (the host library uses it)
 #endif
 
-// Each pipe's bounce buffer: the most one transfer can move (the library's biggest: a configuration descriptor, up
-// to USBH_MAX_SIZE_CONFIGURATION)
+// Each pipe's bounce buffer: the most a transfer that isn't direct (see above) can move (the library's biggest: a
+// configuration descriptor, up to USBH_MAX_SIZE_CONFIGURATION)
 #define HCD_BOUNCE_SIZE 4096U
+
+// A transfer's qTDs: each moves at most HCD_QTD_MAX_BYTES (a multiple of every max packet size, and it always fits
+// the qTD's five 4KB buffer pages, wherever it starts), so a transfer can be up to 64KB (the library's URB lengths
+// are 16 bits)
+#define HCD_QTD_MAX_BYTES 16384U
+#define HCD_MAX_QTDS 4U
+
+// Bulk transfers at least this long move straight to or from the library's buffer (see above)
+#define HCD_DIRECT_MIN_BYTES 512U
 
 typedef enum { URB_IDLE = 0, URB_DONE, URB_NOTREADY, URB_NYET, URB_ERROR, URB_STALL } HCD_URBStateTypeDef;
 
@@ -105,7 +117,10 @@ typedef struct {
 	uint8_t toggle_in;
 	uint8_t toggle_out;
 	uint8_t *xfer_buff; // the library's buffer
+	uint8_t *dma_buff;	// where the controller moves the data: the library's buffer, or the pipe's bounce buffer
 	uint32_t xfer_len;
+	uint8_t num_qtds;	  // the transfer's qTDs
+	uint8_t xact_resumes; // how often the transfer was resumed after transaction errors (see usb_hcd.cc)
 	uint32_t xfer_count; // what the last transfer moved
 	uint8_t is_open;
 	uint8_t busy;	   // a transfer is queued

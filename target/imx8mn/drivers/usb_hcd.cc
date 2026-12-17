@@ -1,5 +1,8 @@
 #include "drivers/usb_hcd.h"
+#include "drivers/cache.hh"
 #include "drivers/usb_otg.hh"
+#include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 
@@ -40,7 +43,11 @@ struct alignas(4096) Pool {
 	uint32_t framelist[FrameListSize];
 	QH async_head;
 	QH qh[HCD_NUM_CHANNELS];
-	QTD qtd[HCD_NUM_CHANNELS];
+	QTD qtd[HCD_NUM_CHANNELS][HCD_MAX_QTDS];
+	// Where an IN transfer's qTDs go on a short packet (their alternate next qTD): never active, so the queue stops
+	// there, and the rest of the transfer's qTDs aren't used. (Else the next packets the device sends, e.g. a mass
+	// storage device's status, would be taken as more of the data.)
+	QTD stop_qtd;
 	alignas(4096) uint8_t bounce[HCD_NUM_CHANNELS][HCD_BOUNCE_SIZE];
 };
 __attribute__((section(".noncachable"))) Pool pool;
@@ -193,21 +200,81 @@ uint32_t num_packets(uint32_t bytes, uint32_t mps) {
 	return bytes == 0 ? 1 : (bytes + mps - 1) / mps;
 }
 
-void complete(HCD_HandleTypeDef *hhcd, uint8_t ch) {
+// The controller can reach all of DDR, but not the M7's TCMs (or, from here, anything else below DDR)
+bool dma_reachable(const void *p) {
+	return reinterpret_cast<uintptr_t>(p) >= 0x40000000;
+}
+
+uint32_t qtd_len(uint32_t xfer_len, unsigned k) {
+	auto start = k * HCD_QTD_MAX_BYTES;
+	return xfer_len > start ? std::min<uint32_t>(xfer_len - start, HCD_QTD_MAX_BYTES) : 0;
+}
+
+// Whether the pipe's transfer is over: all its qTDs done, or one that halted (an error or stall) or got a short
+// packet (IN). count: the bytes moved. token, end: the token and index of the qTD that ended it.
+bool transfer_done(const HCD_HCTypeDef &hc, uint8_t ch, uint32_t &count, uint32_t &token, unsigned &end) {
+	count = 0;
+	for (unsigned k = 0; k < hc.num_qtds; k++) {
+		token = pool.qtd[ch][k].token;
+		end = k;
+		if (token & TD_Active)
+			return false;
+		auto len = qtd_len(hc.xfer_len, k);
+		auto remaining = (token & TD_Bytes_Mask) >> TD_Bytes_Shift;
+		count += len > remaining ? len - remaining : 0;
+		if ((token & TD_Halted) || remaining)
+			return true;
+	}
+	return true;
+}
+
+// A qTD halts after three transaction errors in a row on one packet (a CRC error, a timeout: e.g. noise, or a device
+// busy for too long). The packets before it are done, so the qTD is started again from that packet, with the data
+// toggle it stopped at, a few times before the transfer fails.
+constexpr uint8_t MaxXactResumes = 3;
+
+bool resume_after_xact_error(HCD_HandleTypeDef *hhcd, uint8_t ch, uint32_t token, unsigned k) {
 	auto &hc = hhcd->hc[ch];
-	auto token = pool.qtd[ch].token;
+	if (!(token & TD_Halted) || !(token & TD_XactErr) || (token & TD_Babble) || hc.xact_resumes >= MaxXactResumes)
+		return false;
+	hc.xact_resumes++;
+
+	auto len = qtd_len(hc.xfer_len, k);
 	auto remaining = (token & TD_Bytes_Mask) >> TD_Bytes_Shift;
-	auto count = hc.xfer_len > remaining ? hc.xfer_len - remaining : 0;
+	auto addr = reinterpret_cast<uint32_t>(hc.dma_buff) + k * HCD_QTD_MAX_BYTES + (len - remaining);
+	printf("USB host: pipe %u: transaction error at byte %lu of %lu, resuming\n",
+		   ch,
+		   (unsigned long)(k * HCD_QTD_MAX_BYTES + len - remaining),
+		   (unsigned long)hc.xfer_len);
+
+	auto &td = pool.qtd[ch][k];
+	td.buffer[0] = addr;
+	for (unsigned i = 1; i < 5; i++)
+		td.buffer[i] = (addr & ~0xFFFu) + i * 0x1000;
+	td.token = (token & (TD_DT | TD_IOC | (3u << TD_PID_Shift))) | (remaining << TD_Bytes_Shift) |
+			   (3u << TD_CErr_Shift) | TD_Active;
+	__DSB();
+
+	auto &qh = pool.qh[ch];
+	qh.next_qtd = reinterpret_cast<uint32_t>(&td);
+	qh.alt_next_qtd = T;
+	qh.token = 0;
+	__DSB();
+	return true;
+}
+
+void complete(HCD_HandleTypeDef *hhcd, uint8_t ch, uint32_t count, uint32_t token) {
+	auto &hc = hhcd->hc[ch];
 	hc.busy = 0;
 
 	if (token & TD_Halted) {
 		hc.xfer_count = 0;
-		if (token & TD_Babble) {
-			hc.state = HC_BBLERR;
-			hc.urb_state = URB_ERROR;
-		} else if (token & (TD_XactErr | TD_BufferErr)) {
-			hc.state = HC_XACTERR;
-			hc.urb_state = URB_ERROR;
+		if (token & (TD_Babble | TD_XactErr | TD_BufferErr)) {
+			hc.state = (token & TD_Babble) ? HC_BBLERR : HC_XACTERR;
+			printf("USB host: pipe %u: transfer failed (qTD token %08lx)\n", ch, (unsigned long)token);
+			// The library's mass storage class waits out an error on a bulk pipe (until its read or write times out,
+			// seconds later), but recovers from a stall: it clears the endpoint's halt (and the data toggles)
+			hc.urb_state = hc.ep_type == EP_TYPE_BULK ? URB_STALL : URB_ERROR;
 		} else {
 			hc.state = HC_STALL;
 			hc.urb_state = URB_STALL;
@@ -215,8 +282,14 @@ void complete(HCD_HandleTypeDef *hhcd, uint8_t ch) {
 
 	} else {
 		hc.xfer_count = count;
-		if (hc.data_pid == PidIn && count && hc.xfer_buff)
-			std::memcpy(hc.xfer_buff, pool.bounce[ch], count);
+		if (hc.data_pid == PidIn && count) {
+			// Drop what the cache holds of the buffer the controller wrote (see SubmitRequest)
+			if (hc.dma_buff != pool.bounce[ch])
+				mdrivlib::SystemCache::invalidate_dcache_by_range(hc.dma_buff, count);
+			// The library asked for it somewhere else (bounced, or it asked again with another buffer)
+			if (hc.xfer_buff && hc.xfer_buff != hc.dma_buff)
+				std::memcpy(hc.xfer_buff, hc.dma_buff, count);
+		}
 
 		// The next data toggle: each packet flips it (control transfers set theirs: see SubmitRequest)
 		if (!hc.is_ctrl_data && hc.data_pid != PidSetup) {
@@ -237,8 +310,11 @@ void complete(HCD_HandleTypeDef *hhcd, uint8_t ch) {
 void handle_completions(HCD_HandleTypeDef *hhcd) {
 	for (uint8_t ch = 0; ch < HCD_NUM_CHANNELS; ch++) {
 		auto &hc = hhcd->hc[ch];
-		if (hc.is_open && hc.busy && !(pool.qtd[ch].token & TD_Active))
-			complete(hhcd, ch);
+		uint32_t count, token;
+		unsigned end;
+		if (hc.is_open && hc.busy && transfer_done(hc, ch, count, token, end) &&
+			!resume_after_xact_error(hhcd, ch, token, end))
+			complete(hhcd, ch, count, token);
 	}
 }
 
@@ -280,7 +356,9 @@ HAL_StatusTypeDef HAL_HCD_Init(HCD_HandleTypeDef *hhcd) {
 
 	auto *usb = hhcd->Instance;
 
-	std::memset(&pool, 0, sizeof(pool.framelist) + sizeof(pool.async_head) + sizeof(pool.qh) + sizeof(pool.qtd));
+	std::memset(&pool, 0, offsetof(Pool, bounce));
+	pool.stop_qtd.next_qtd = T;
+	pool.stop_qtd.alt_next_qtd = T;
 	for (auto &hc : hhcd->hc)
 		hc = {};
 	hhcd->ms_ticks = 0;
@@ -527,43 +605,66 @@ HAL_StatusTypeDef HAL_HCD_HC_SubmitRequest(HCD_HandleTypeDef *hhcd,
 		return HAL_BUSY;
 	}
 
-	if (length > HCD_BOUNCE_SIZE) {
-		printf("USB host: pipe %u: a %u byte transfer is too big\n", ch_num, unsigned(length));
-		length = HCD_BOUNCE_SIZE;
-	}
-
 	uint8_t pid = token == 0 ? PidSetup : direction ? PidIn : PidOut;
 	bool is_ctrl = ep_type == EP_TYPE_CTRL;
+
+	// Straight to or from the library's buffer, or through the bounce buffer (see usb_hcd.h)
+	bool direct = ep_type == EP_TYPE_BULK && length >= HCD_DIRECT_MIN_BYTES && dma_reachable(pbuff);
+	if (!direct && length > HCD_BOUNCE_SIZE) {
+		printf("USB host: pipe %u: a %u byte transfer from %p is too big\n", ch_num, unsigned(length), (void *)pbuff);
+		length = HCD_BOUNCE_SIZE;
+	}
 
 	// Control: the setup stage is DATA0, the data and status stages start with DATA1
 	uint32_t toggle = is_ctrl ? (pid != PidSetup) : (pid == PidIn ? hc.toggle_in : hc.toggle_out);
 
 	hc.xfer_buff = pbuff;
+	hc.dma_buff = direct ? pbuff : pool.bounce[ch_num];
 	hc.xfer_len = length;
 	hc.xfer_count = 0;
+	hc.num_qtds = uint8_t(num_packets(length, HCD_QTD_MAX_BYTES));
+	hc.xact_resumes = 0;
 	hc.data_pid = pid;
 	hc.is_ctrl_data = is_ctrl && pid != PidSetup;
 	hc.urb_state = URB_IDLE;
 	hc.state = HC_IDLE;
 
-	auto *bounce = pool.bounce[ch_num];
-	if (pid != PidIn && length)
-		std::memcpy(bounce, pbuff, length);
+	if (direct) {
+		// OUT: the data must be in memory (with a write-through cache, it is already). IN: nothing of the buffer may
+		// be left in the cache to be written back over the data (complete() drops what the cache reads meanwhile).
+		if (pid == PidIn)
+			mdrivlib::SystemCache::clean_and_invalidate_dcache_by_range(pbuff, length);
+		else
+			mdrivlib::SystemCache::clean_dcache_by_range(pbuff, length);
+	} else if (pid != PidIn && length) {
+		std::memcpy(hc.dma_buff, pbuff, length);
+	}
 
-	auto &td = pool.qtd[ch_num];
-	auto addr = reinterpret_cast<uint32_t>(bounce);
-	td.next_qtd = T;
-	td.alt_next_qtd = T;
-	for (unsigned i = 0; i < 5; i++)
-		td.buffer[i] = addr + i * 0x1000;
-	td.token = (toggle ? TD_DT : 0) | (uint32_t(length) << TD_Bytes_Shift) | TD_IOC | (3u << TD_CErr_Shift) |
-			   (uint32_t(pid) << TD_PID_Shift) | TD_Active;
+	// The qTDs: each a whole number of packets, so each one's starting data toggle follows from the one before's
+	auto *qtds = pool.qtd[ch_num];
+	auto addr = reinterpret_cast<uint32_t>(hc.dma_buff);
+	for (unsigned k = 0; k < hc.num_qtds; k++) {
+		auto &td = qtds[k];
+		auto len = qtd_len(length, k);
+		bool last = k + 1 == hc.num_qtds;
+
+		td.next_qtd = last ? T : reinterpret_cast<uint32_t>(&qtds[k + 1]);
+		td.alt_next_qtd = pid == PidIn ? reinterpret_cast<uint32_t>(&pool.stop_qtd) : T;
+		td.buffer[0] = addr;
+		for (unsigned i = 1; i < 5; i++)
+			td.buffer[i] = (addr & ~0xFFFu) + i * 0x1000;
+		td.token = (toggle ? TD_DT : 0) | (len << TD_Bytes_Shift) | (last ? TD_IOC : 0) | (3u << TD_CErr_Shift) |
+				   (uint32_t(pid) << TD_PID_Shift) | TD_Active;
+
+		addr += len;
+		toggle ^= num_packets(len, hc.max_packet) & 1;
+	}
 	__DSB();
 	hc.busy = 1;
 
 	// The QH is idle (and maybe halted, after a stall or error): point its overlay at the new qTD
 	auto &qh = pool.qh[ch_num];
-	qh.next_qtd = reinterpret_cast<uint32_t>(&td);
+	qh.next_qtd = reinterpret_cast<uint32_t>(&qtds[0]);
 	qh.alt_next_qtd = T;
 	qh.token = 0;
 	__DSB();
