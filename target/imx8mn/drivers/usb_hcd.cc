@@ -214,6 +214,8 @@ uint32_t qtd_len(uint32_t xfer_len, unsigned k) {
 // packet (IN). count: the bytes moved. token, end: the token and index of the qTD that ended it.
 bool transfer_done(const HCD_HCTypeDef &hc, uint8_t ch, uint32_t &count, uint32_t &token, unsigned &end) {
 	count = 0;
+	token = 0;
+	end = 0;
 	for (unsigned k = 0; k < hc.num_qtds; k++) {
 		token = pool.qtd[ch][k].token;
 		end = k;
