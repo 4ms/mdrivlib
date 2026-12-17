@@ -9,7 +9,8 @@
 
 // SD card (SDSC/SDHC/SDXC) on an i.MX8MN uSDHC, over the MCUX usdhc driver (polled, ADMA2).
 // Same interface as mdrivlib's drivers/sdcard.hh (the STM32 one), so MetaModule's SDCardOps works with it:
-// init(), detect_card(), read(), write(), get_card_num_blocks().
+// init(), detect_card(), read(), write(), get_card_num_blocks(), and the async write API (here, the writes are
+// synchronous: start_write_dma() returns when the card has the data, and poll() is always Idle).
 //
 // The card runs at 3.3V signalling, 4-bit, in high speed (50 MHz) if it supports it, else default speed
 // (25 MHz). (UHS modes need 1.8V signalling: on the 8MNANOLPD4-EVK the uSDHC2 VSELECT pin switches the
@@ -186,6 +187,28 @@ struct SDCard {
 			}
 		}
 		return true;
+	}
+
+	// The STM32 driver's async write API (drivers/sdcard.hh). Here a write is done when start_write_dma() returns.
+	enum class AsyncState { Idle, Transfer, Programming };
+	static constexpr bool HasAsyncWrite = false;
+
+	bool start_write_dma(std::span<const uint8_t> buf, uint32_t block_num) {
+		return write(buf, block_num);
+	}
+	AsyncState poll() {
+		return AsyncState::Idle;
+	}
+	bool buffer_in_use() const {
+		return false;
+	}
+	void wait_idle() {
+	}
+	bool take_transfer_error() {
+		return false;
+	}
+	bool take_async_error() {
+		return false;
 	}
 
 	// Card's current state (CMD13), or false if it didn't respond
