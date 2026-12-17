@@ -279,7 +279,11 @@ struct SDCard {
 
 	static constexpr bool HasAsyncWrite = requires(SD_HandleTypeDef *h) { Target::poll_dma(h); };
 
+	// Without async DMA on this target: an ordinary write, done when this returns
 	bool start_write_dma(std::span<const uint8_t> buf, uint32_t block_num) {
+		if constexpr (!HasAsyncWrite)
+			return write(buf, block_num);
+
 		const uint32_t numblocks = buf.size_bytes() / BlockSize;
 		if (numblocks == 0 || buf.size_bytes() % BlockSize || ((uint32_t)buf.data() & 0b11))
 			return false;
@@ -288,10 +292,12 @@ struct SDCard {
 			return false;
 
 		hsd.ErrorCode = HAL_SD_ERROR_NONE;
-		if (!Target::write_dma(&hsd, const_cast<uint8_t *>(buf.data()), block_num, numblocks)) {
-			// HAL may have already enabled the IDMA
-			async_abort();
-			return false;
+		if constexpr (HasAsyncWrite) {
+			if (!Target::write_dma(&hsd, const_cast<uint8_t *>(buf.data()), block_num, numblocks)) {
+				// HAL may have already enabled the IDMA
+				async_abort();
+				return false;
+			}
 		}
 
 		async_state = AsyncState::Transfer;
