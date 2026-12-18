@@ -1,15 +1,14 @@
 #pragma once
-#include "drivers/interrupt.hh"
 #include "drivers/intercore_hw.hh"
+#include "drivers/interrupt.hh"
 #include "drivers/mu.hh"
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
 
-// Hardware semaphores for the i.MX8MN, between the A53s and the M7, with the same API as the STM32MP's HSEM
-// (target/stm32mp2/drivers/hsem.hh), so MetaModule's shared code (audio, sync_params, the console) uses it
-// unchanged.
+// Hardware semaphores for the i.MX8MN, between the A53s and the M7, with the same API as
+// target/stm32mp2/drivers/hsem.hh
 //
 // Built on the SEMA4 (16 gates). A gate knows only which CPU holds it (the A53s are one CPU, the M7 the other:
 // their RDC domains), not which core or process. The STM32 HSEM also tells processes apart (lock(processID)),

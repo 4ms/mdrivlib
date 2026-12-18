@@ -2,8 +2,8 @@
 #include "drivers/intercore_hw.hh"
 #include <cstdint>
 
-// i.MX8MN Messaging Unit: side A is the A53s' (0x30AA0000, MU_A53_IRQn), side B the M7's (0x30AB0000,
-// MU_M7_IRQn). Each side has 4 transmit and 4 receive registers (TR[n] on one side arrives in RR[n] on the
+// i.MX8MN Messaging Unit: side A is the A53, side B the M7.
+// Each side has 4 transmit and 4 receive registers (TR[n] on one side arrives in RR[n] on the
 // other), and 4 general purpose interrupts (setting GIR[n] in its CR raises GIP[n] in the other side's SR).
 //
 // Uses (see hsem.hh, ipcc.hh):
